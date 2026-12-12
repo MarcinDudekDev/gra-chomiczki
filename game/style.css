@@ -210,6 +210,23 @@ canvas { position: fixed; inset: 0; display: block; z-index: 0; }
 }
 .pop.star { color: #ffd76b; }
 .pop.red { color: #ff7a7a; }
+/* carrot speech: a readable bubble that lingers instead of flying off */
+.pop.talk {
+  font-size: clamp(1.1rem, 4vmin, 1.7rem);
+  color: var(--ink);
+  -webkit-text-stroke: 0;
+  background: #fff;
+  border: 3px solid var(--ink);
+  border-radius: 1em;
+  padding: 0.15em 0.7em;
+  animation: talkpop 1.8s ease-out forwards;
+}
+@keyframes talkpop {
+  0%   { opacity: 0; transform: translate(-50%, -100%) scale(0.6); }
+  12%  { opacity: 1; transform: translate(-50%, -100%) scale(1.05); }
+  20%, 80% { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -130%) scale(1); }
+}
 
 @keyframes popfly {
   from { opacity: 1; transform: translate(-50%, -50%) scale(0.8); }

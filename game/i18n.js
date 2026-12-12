@@ -3,9 +3,11 @@ const catalogs = {
   pl: {
     doc_title: 'Chomiczki — gra',
     title: 'CHOMICZKI',
-    subtitle: 'biegnij • omijaj • zbieraj ziarna',
+    subtitle: 'dogoń marchewkę • omijaj • zbieraj ziarna',
     start: 'START',
-    finish: '🏁 META! 🏁',
+    finish: 'MAM CIĘ!',
+    taunt: 'nie złapiesz mnie!',
+    hihi: 'hihihi!',
     bravo: 'BRAWO!',
     again: 'JESZCZE RAZ',
     oj: 'oj!',

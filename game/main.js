@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { t } from './i18n.js';
+import { carrotSheet, CARROT_FRAMES, RUN_FRAMES, CARROT_ASPECT } from './carrot.js';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.get('test') === '1';
@@ -24,6 +25,10 @@ const FINISH_T = TEST ? 4 : (Number.isFinite(LEN) ? Math.min(120, Math.max(5, LE
 const LANE_S = 0.18, DEBOUNCE = 150;
 const SPAWN0 = 620, SPAWN_MIN = 360, SPAWN_STEP = 7;
 const KILL_D = 1.06, FAR_D = 0.22;
+// Chase: the carrot starts GAP0 world units ahead and is caught at CATCH_GAP.
+// The gap closes with race progress, so seeds/stars (boost) bring the catch
+// sooner and bumps (stumble) delay it, but it always comes: nobody loses.
+const GAP0 = 36, CATCH_GAP = 2.9, CARROT_H = 2.3;
 
 const C = {
   cream: 0xfff3df, road: 0xf3e0c2, road2: 0xe7cda3, wall: 0xd7b488,
@@ -311,6 +316,22 @@ gl_Position = projectionMatrix * mvPosition;`;
   player.position.set(laneCenterX(1), 0, 0);
   scene.add(player);
 
+  /* ---------- the carrot being chased (Sprinterka) ---------- */
+  const carrotTex = new THREE.CanvasTexture(carrotSheet(() => {
+    carrotTex.needsUpdate = true;
+    renderer.initTexture(carrotTex);
+  }));
+  carrotTex.colorSpace = THREE.SRGBColorSpace;
+  carrotTex.repeat.set(1 / CARROT_FRAMES, 1);
+  const carrotMat = new THREE.MeshBasicMaterial({
+    map: carrotTex, transparent: true, alphaTest: 0.08, side: THREE.DoubleSide,
+  });
+  const carrot = new THREE.Mesh(new THREE.PlaneGeometry(CARROT_H * CARROT_ASPECT, CARROT_H), carrotMat);
+  carrot.position.set(laneCenterX(1), CARROT_H / 2, -GAP0);
+  scene.add(carrot);
+  const chaseInit = () => ({ lane: 1, x: laneCenterX(1), hopAt: 2, hopK: -1, laughT: 0, taunted: false, side: 1 });
+  const chase = chaseInit();
+
   /* ---------- items (world space, pooled) ---------- */
   const seedGeo = new THREE.SphereGeometry(0.34, 20, 16);
   const seedMat = new THREE.MeshLambertMaterial({ color: C.gold, emissive: 0x4a3205 });
@@ -441,11 +462,14 @@ gl_Position = projectionMatrix * mvPosition;`;
 
   /* ---------- popups ---------- */
   const tmpV = new THREE.Vector3();
-  function pop(key, cls) {
+  function pop(key, cls, at) {
     const el = document.createElement('div');
     el.className = 'pop ' + cls;
     el.textContent = t(key);
-    tmpV.set(player.position.x, 2.35, 0).project(camera);
+    if (at) {                                    // world point, bent like the scene
+      const b = bendAt(-at.z);
+      tmpV.set(at.x + b.x, at.y + b.y, at.z).project(camera);
+    } else tmpV.set(player.position.x, 2.35, 0).project(camera);
     el.style.insetInlineStart = ((tmpV.x * 0.5 + 0.5) * innerWidth) + 'px';
     el.style.top = ((-tmpV.y * 0.5 + 0.5) * innerHeight) + 'px';
     popupsEl.appendChild(el);
@@ -600,6 +624,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     }
   }
   gate.position.z = -FINISH_T * GATE_SPEED;
+  gate.visible = false;                    // the carrot replaced the finish line
   scene.add(gate);
 
   /* ---------- sound: tiny WebAudio synth, no audio files ---------- */
@@ -663,6 +688,9 @@ gl_Position = projectionMatrix * mvPosition;`;
       bonk() { tone(230, 75, 0.2, 'square', 0.2); hiss(0.14, 700, 180, 0.22); },
       whoosh() { hiss(0.42, 500, 3400, 0.16); tone(320, 980, 0.32, 'sine', 0.07); },
       fanfare() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.22, i * 0.1)); },
+      giggle(at = 0) {
+        for (let i = 0; i < 5; i++) tone(1250 - i * 60, 1500 - i * 60, 0.07, 'sine', 0.16, at + i * 0.11);
+      },
     };
   })();
 
@@ -767,8 +795,20 @@ gl_Position = projectionMatrix * mvPosition;`;
     player.rotation.set(0, 0, 0);
     resetHamsterLook();
     snd.fanfare();
+    snd.giggle(0.45);
+    snd.giggle(1.1);
+    // caught! the carrot turns round and giggles while the hamster tickles it
+    chase.laughT = 0.001;
+    // it hops out beside the wheel so the tickling is in plain view
+    chase.side = player.position.x > 0.1 ? -1 : 1;
+    const at = () => ({ x: carrot.position.x, y: CARROT_H + 0.3, z: carrot.position.z });
+    setTimeout(() => pop('hihi', 'talk', at()), 300);
+    setTimeout(() => pop('hihi', 'talk', at()), 1000);
     addFx(0.9, k => { player.position.y = Math.sin(k * Math.PI) * 1.05; },
       () => { player.position.y = 0; });                       // little victory hop
+    burst(carrot.position.x, 1.6, carrot.position.z, {
+      n: 40, speed: 3, up: 4.5, life: 1.2, cols: [0xff8a3c, 0x6ccf63, 0xffffff],
+    });
     burst(player.position.x, 2.4, -0.8, {
       n: 90, speed: 4.2, up: 5.5, life: 1.5,
       cols: [0xff5a6e, 0xffc94d, 0x4f9dff, 0x8fd9b6, 0xffffff],
@@ -777,7 +817,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     setTimeout(() => {
       finishEl.classList.add('hidden');
       showResult();
-    }, 1100);
+    }, 2300);                                  // time to enjoy the tickling
   }
 
   function showResult() {
@@ -810,6 +850,8 @@ gl_Position = projectionMatrix * mvPosition;`;
     player.rotation.set(0, 0, 0);
     player.position.set(laneCenterX(1), 0, 0);
     resetHamsterLook();
+    Object.assign(chase, chaseInit());
+    popupsEl.replaceChildren();                    // no leftover "hihihi!" from the last catch
     scoreEl.textContent = '0';
     barfillEl.style.inlineSize = '0%';
     menuEl.classList.add('hidden');
@@ -927,6 +969,55 @@ gl_Position = projectionMatrix * mvPosition;`;
     if (race.t >= FINISH_T) win();
   }
 
+  // A lane is blocked for the carrot when an obstacle is about to pass it.
+  const carrotBlocked = (lane, z) => items.some(it =>
+    it.active && it.type === 'obs' && it.lane === lane && Math.abs(it.obj.position.z - z) < 7);
+
+  function updateCarrot(dt, racing) {
+    const p = Math.min(1, race.t / FINISH_T);
+    let z = -(CATCH_GAP + (GAP0 - CATCH_GAP) * (1 - p));
+    if (racing) {
+      if (!chase.taunted && race.t > 0.25) {
+        chase.taunted = true;
+        pop('taunt', 'talk', { x: carrot.position.x, y: CARROT_H + 0.3, z });
+      }
+      chase.hopAt -= dt;
+      let want = chase.lane;
+      if (p > 0.82 && !carrotBlocked(race.lane, z)) want = race.lane;   // last stretch: let itself be caught
+      else if (carrotBlocked(chase.lane, z) || chase.hopAt <= 0) {
+        const free = [0, 1, 2].filter(l => l !== chase.lane && Math.abs(l - chase.lane) === 1 && !carrotBlocked(l, z));
+        if (free.length) want = free[(Math.random() * free.length) | 0];
+        chase.hopAt = 1.6 + Math.random() * 2.2;
+      }
+      if (want !== chase.lane) { chase.lane = want; chase.hopK = 0; }
+    }
+    let tx = laneCenterX(chase.lane);
+    if (chase.laughT > 0) {                        // caught: beside the wheel, a bit forward
+      const k = Math.min(1, chase.laughT / 0.35);
+      tx = player.position.x + chase.side * 1.9;
+      z += (-0.7 - z) * k;
+    }
+    chase.x += (tx - chase.x) * Math.min(1, dt * 7);
+    let y = CARROT_H / 2;
+    if (chase.hopK >= 0) {                         // a little side-jump when changing lanes
+      chase.hopK += dt / 0.32;
+      if (chase.hopK >= 1) chase.hopK = -1;
+      else y += Math.sin(chase.hopK * Math.PI) * 0.55;
+    }
+    let frame;
+    if (chase.laughT > 0) {                        // being tickled: giggle and wiggle
+      chase.laughT += dt;
+      frame = RUN_FRAMES + (((chase.laughT * 8) | 0) % 2);
+      carrot.rotation.z = Math.sin(chase.laughT * 22) * 0.12;
+      y += Math.abs(Math.sin(chase.laughT * 11)) * 0.18;
+    } else {
+      frame = ((race.runT * 13) | 0) % RUN_FRAMES;
+      carrot.rotation.z = 0;
+    }
+    carrotTex.offset.x = frame / CARROT_FRAMES;
+    carrot.position.set(chase.x, y, z);
+  }
+
   function tick(dt) {
     const racing = gameState === 'race' && !race.finished;
     const e = racing ? eff() : 1;
@@ -968,6 +1059,7 @@ gl_Position = projectionMatrix * mvPosition;`;
 
     // the finish gate rolls in like an item and reaches the player at FINISH_T
     gate.position.z = -Math.max(0, FINISH_T - race.t) * GATE_SPEED;
+    updateCarrot(dt, racing);
 
     updateFx(dt);
     updateParticles(dt);
@@ -1057,5 +1149,9 @@ gl_Position = projectionMatrix * mvPosition;`;
     finished: () => race.finished,
     raceTime: () => race.t,
     knocked: () => flying.map(i => i.obj),
+    carrot: () => ({
+      x: carrot.position.x, z: carrot.position.z, lane: chase.lane,
+      visible: carrot.visible, laughing: chase.laughT > 0,
+    }),
   };
 }
