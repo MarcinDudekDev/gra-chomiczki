@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 import { t } from './i18n.js';
-import { carrotSheet, CARROT_FRAMES, RUN_FRAMES, CARROT_ASPECT } from './carrot.js';
+import { carrotSheet, CARROT_FRAMES, RUN_FRAMES, LOOK_FRAME, CARROT_ASPECT } from './carrot.js';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.get('test') === '1';
@@ -29,6 +29,16 @@ const KILL_D = 1.06, FAR_D = 0.22;
 // The gap closes with race progress, so seeds/stars (boost) bring the catch
 // sooner and bumps (stumble) delay it, but it always comes: nobody loses.
 const GAP0 = 36, CATCH_GAP = 2.9, CARROT_H = 2.3;
+// Śladem marchewki: run in the carrot's lane and the hamster gets turbo.
+// On after TURBO_ON s in its lane; kept TURBO_GRACE s after leaving it, so a
+// carrot hop never makes it flicker and the child has time to follow.
+const TURBO_ON = 0.25, TURBO_GRACE = 0.8, TURBO_K = 1.35;
+// "TURBO!" is announced only after this long without turbo, never on every re-catch.
+const TURBO_ANNOUNCE_GAP = 2;
+// A trip never brings the carrot nearer than this (z), so it stays in front of the wheel.
+const TRIP_NEAREST = -4;
+// Before a voluntary lane hop the carrot peeks back for WARN_S seconds.
+const WARN_S = 0.55, TRIP_S = 1.2, TRIP_GAP = 6;
 
 const C = {
   cream: 0xfff3df, road: 0xf3e0c2, road2: 0xe7cda3, wall: 0xd7b488,
@@ -329,7 +339,10 @@ gl_Position = projectionMatrix * mvPosition;`;
   const carrot = new THREE.Mesh(new THREE.PlaneGeometry(CARROT_H * CARROT_ASPECT, CARROT_H), carrotMat);
   carrot.position.set(laneCenterX(1), CARROT_H / 2, -GAP0);
   scene.add(carrot);
-  const chaseInit = () => ({ lane: 1, x: laneCenterX(1), hopAt: 2, hopK: -1, laughT: 0, taunted: false, side: 1 });
+  const chaseInit = () => ({
+    lane: 1, x: laneCenterX(1), hopAt: 2, hopK: -1, laughT: 0, taunted: false, side: 1,
+    warnT: 0, warnLane: -1, leafAt: 1.2, tripT: 0, tripsLeft: 2, tripAt: 0.28 + Math.random() * 0.17,
+  });
   const chase = chaseInit();
 
   /* ---------- items (world space, pooled) ---------- */
@@ -370,7 +383,37 @@ gl_Position = projectionMatrix * mvPosition;`;
   starGeo.center();
   const starMat = new THREE.MeshLambertMaterial({ color: C.star, emissive: 0x5c4706 });
 
+  const leafGeo = (() => {
+    const s = new THREE.Shape();
+    s.moveTo(0, -0.42);
+    s.bezierCurveTo(0.34, -0.2, 0.3, 0.22, 0, 0.42);
+    s.bezierCurveTo(-0.3, 0.22, -0.34, -0.2, 0, -0.42);
+    const g = new THREE.ShapeGeometry(s, 10);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  })();
+  const leafMat = new THREE.MeshLambertMaterial({ color: 0x6ccf63, emissive: 0x1d4a18, side: THREE.DoubleSide });
+  const veinMat = new THREE.MeshBasicMaterial({ color: 0x3f9a45 });
+  const veinGeo = new THREE.BoxGeometry(0.03, 0.02, 0.7);
+
   const builders = {
+    leaf() {
+      const g = new THREE.Group();
+      const m = new THREE.Group();
+      const l = new THREE.Mesh(leafGeo, leafMat);
+      l.castShadow = true;
+      const v = new THREE.Mesh(veinGeo, veinMat);
+      v.position.y = 0.012;
+      m.add(l, v);
+      m.position.y = 0.55;
+      m.rotation.x = 0.9;                          // tilted up so it reads from the chase-cam
+      g.add(m);
+      g.userData.tick = (it, dt) => {
+        m.rotation.y += dt * 2.4;
+        m.position.y = 0.55 + Math.sin(it.d * 14) * 0.07;
+      };
+      return g;
+    },
     seed() {
       const g = new THREE.Group();
       const m = new THREE.Mesh(seedGeo, seedMat);
@@ -412,7 +455,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   };
 
   const items = [];
-  const pool = { seed: [], obs: [], power: [] };
+  const pool = { seed: [], obs: [], power: [], leaf: [] };
   const flying = [];                 // knocked-away obstacles still in the air
 
   // Dizzy stars that circle above the hamster during a stumble.
@@ -444,6 +487,10 @@ gl_Position = projectionMatrix * mvPosition;`;
       for (const it of items) if (it.active && it.type === 'obs' && it.d < FAR_D) far++;
       if (far >= 1 || FINISH_T - race.t < 1.5) type = 'seed';   // nothing to dodge at the gate
     }
+    place(acquire(type), lane, 0.001);
+  }
+
+  function acquire(type) {
     let it = pool[type].pop();
     if (!it) {
       it = { type, active: false, lane: 0, d: 0, obj: builders[type]() };
@@ -451,8 +498,12 @@ gl_Position = projectionMatrix * mvPosition;`;
       scene.add(it.obj);
       items.push(it);
     }
+    return it;
+  }
+
+  function place(it, lane, d) {
     it.lane = lane;
-    it.d = 0.001;
+    it.d = d;
     it.active = true;
     it.obj.visible = true;
     it.obj.rotation.set(0, 0, 0);
@@ -562,6 +613,21 @@ gl_Position = projectionMatrix * mvPosition;`;
   glow.visible = false;
   scene.add(glow);
 
+  // Speed streaks between the hamster and the carrot while turbo is on.
+  const streaks = new THREE.Group();
+  const streakMat = new THREE.MeshBasicMaterial({
+    color: 0xffb627, transparent: true, opacity: 0, depthWrite: false,
+  });
+  const streakGeo = new THREE.BoxGeometry(0.05, 0.05, 2.4);
+  // either side of the wheel (it is ~1.2 wide each way), never through the hamster
+  const streakX = () => (Math.random() < 0.5 ? -1 : 1) * (1.3 + Math.random() * 0.6);
+  for (let i = 0; i < 18; i++) {
+    const m = new THREE.Mesh(streakGeo, streakMat);
+    m.position.set(streakX(), 0.25 + Math.random() * 2.2, -30 + Math.random() * 28);
+    streaks.add(m);
+  }
+  streaks.visible = false;
+  scene.add(streaks);
   /* ---------- finish gate: a bright arch that rolls in like an item ---------- */
   const GATE_SPEED = SCROLL * K;                      // world units per race-second
   const gate = new THREE.Group();
@@ -687,6 +753,8 @@ gl_Position = projectionMatrix * mvPosition;`;
       pling() { tone(880, 1560, 0.12, 'triangle', 0.22); tone(1760, 1760, 0.07, 'sine', 0.1, 0.03); },
       bonk() { tone(230, 75, 0.2, 'square', 0.2); hiss(0.14, 700, 180, 0.22); },
       whoosh() { hiss(0.42, 500, 3400, 0.16); tone(320, 980, 0.32, 'sine', 0.07); },
+      zoom() { tone(260, 820, 0.28, 'sawtooth', 0.05); hiss(0.3, 900, 4200, 0.1); },
+      oops() { tone(760, 380, 0.16, 'sine', 0.16); tone(560, 260, 0.22, 'sine', 0.14, 0.14); },
       fanfare() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.22, i * 0.1)); },
       giggle(at = 0) {
         for (let i = 0; i < 5; i++) tone(1250 - i * 60, 1500 - i * 60, 0.07, 'sine', 0.16, at + i * 0.11);
@@ -700,10 +768,11 @@ gl_Position = projectionMatrix * mvPosition;`;
     lane: 1, t: 0, score: 0, stumbles: 0, nowMs: 0, lastSwitchAt: -1e9,
     spawnAcc: 0, spawnEvery: SPAWN0, stumbleUntil: -1, boostUntil: -1, invulnUntil: -1,
     finished: false, shakeT: 0, tween: null, leanUntil: -1, tintUntil: -1, runT: 0,
-    hitK: -1, dizzyT: 0,
+    hitK: -1, dizzyT: 0, turbo: false, turboIn: 0, turboOut: 0, trailT: 0, turboOffT: 99,
   };
 
-  const eff = () => race.nowMs < race.stumbleUntil ? 0.45 : race.nowMs < race.boostUntil ? 1.55 : 1;
+  const eff = () => race.nowMs < race.stumbleUntil ? 0.45 : race.nowMs < race.boostUntil ? 1.55
+    : race.turbo ? TURBO_K : 1;
 
   function resetHamsterLook() {
     hamMat.color.setHex(0xffffff);
@@ -777,6 +846,8 @@ gl_Position = projectionMatrix * mvPosition;`;
     flying.push(it);
     race.stumbles++;
     race.stumbleUntil = race.nowMs + 1300;
+    race.turbo = false;             // a bump ends the slipstream at once (updateTurbo ran earlier this frame)
+    race.turboIn = 0;
     race.invulnUntil = race.nowMs + 1100;
     hamMat.color.setHex(0xff8a8a);
     race.tintUntil = race.nowMs + 900;
@@ -789,6 +860,7 @@ gl_Position = projectionMatrix * mvPosition;`;
 
   function win() {
     race.finished = true;
+    race.turbo = false;
     race.leanUntil = -1;            // nowMs freezes once finished — reset visuals here
     race.tintUntil = -1;
     race.hitK = -1;
@@ -836,7 +908,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       lane: 1, t: 0, score: 0, stumbles: 0, nowMs: 0, lastSwitchAt: -1e9,
       spawnAcc: 0, spawnEvery: SPAWN0, stumbleUntil: -1, boostUntil: -1, invulnUntil: -1,
       finished: false, shakeT: 0, tween: null, leanUntil: -1, tintUntil: -1,
-      hitK: -1, dizzyT: 0,
+      hitK: -1, dizzyT: 0, turbo: false, turboIn: 0, turboOut: 0, trailT: 0, turboOffT: 99,
     });
     for (const it of items) deactivate(it);
     for (const it of flying) {                      // knocked obstacles are inactive but visible
@@ -917,7 +989,7 @@ gl_Position = projectionMatrix * mvPosition;`;
      whole graph (visible or culled) for programs, then one offscreen
      frame draws everything so textures and buffers upload too. All warm
      before START can be pressed. */
-  for (const type of ['seed', 'obs', 'power']) {
+  for (const type of ['seed', 'obs', 'power', 'leaf']) {
     const it = { type, active: false, lane: 0, d: 0, obj: builders[type]() };
     bendifyRoot(it.obj);
     it.obj.visible = false;
@@ -927,7 +999,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   renderer.compile(scene, camera);
   {
-    const warm = [glow, dizzy];
+    const warm = [glow, dizzy, streaks];
     gate.position.z = -8;
     for (const o of warm) o.visible = true;
     for (const it of items) it.obj.visible = true;
@@ -960,13 +1032,61 @@ gl_Position = projectionMatrix * mvPosition;`;
       it.obj.position.z = zOfD(it.d);
       it.obj.userData.tick?.(it, dt, v);
       if (prev < PLAYER_D && it.d >= PLAYER_D && it.lane === race.lane) {
-        if (it.type === 'seed') collect(it);
+        if (it.type === 'seed' || it.type === 'leaf') collect(it);
         else if (it.type === 'power') powerup(it);
         else if (!inv) hit(it);
       }
     }
     barfillEl.style.inlineSize = (Math.min(1, race.t / FINISH_T) * 100) + '%';
     if (race.t >= FINISH_T) win();
+  }
+
+  /* ---------- turbo: slipstream behind the carrot ---------- */
+  let announceCount = 0;                          // for the test hook
+  function updateTurbo(dt) {
+    const stum = race.nowMs < race.stumbleUntil;
+    if (race.lane === chase.lane && !stum) { race.turboIn += dt; race.turboOut = 0; }
+    else { race.turboOut += dt; race.turboIn = 0; }
+    const was = race.turbo;
+    race.turbo = !stum && (was ? race.turboOut < TURBO_GRACE : race.turboIn >= TURBO_ON);
+    const offFor = race.turboOffT;
+    race.turboOffT = race.turbo ? 0 : race.turboOffT + dt;
+    if (race.turbo && !was) {
+      if (offFor >= TURBO_ANNOUNCE_GAP) { announceCount++; pop('turbo', 'star'); snd.zoom(); }
+      burst(player.position.x, 1.2, -0.6, { n: 14, cols: [0xffc94d, 0xff8a3c, 0xffffff], speed: 2.2, up: 2.4, life: 0.55 });
+    }
+    if (race.turbo) {                               // sparkle trail behind the wheel
+      race.trailT -= dt;
+      if (race.trailT <= 0) {
+        race.trailT = 0.07;
+        for (const s of [-1, 1]) {
+          burst(player.position.x + s * 0.95, 0.25, 0.9, { n: 2, cols: [0xffc94d, 0xff8a3c], speed: 0.5, up: 1.2, life: 0.4 });
+        }
+      }
+    }
+  }
+
+  let streakVis = 0;
+  const STREAK_NEAR = 2.5;                        // they flank the wheel, so they can rush past it
+  function placeStreak(m, zFar) {
+    m.position.set(streakX(), 0.25 + Math.random() * 2.2, zFar + Math.random() * (STREAK_NEAR - zFar));
+  }
+  function updateStreaks(dt, vw) {
+    streakVis += ((race.turbo ? 1 : 0) - streakVis) * Math.min(1, dt * 6);
+    streaks.visible = streakVis > 0.02;
+    if (!streaks.visible) return;
+    streakMat.opacity = 0.85 * streakVis;
+    streaks.position.x = player.position.x;
+    const zFar = Math.min(-3, carrot.position.z + 1);
+    for (const m of streaks.children) {
+      m.position.z += (vw * 1.8 + 12) * dt;
+      if (m.position.z > STREAK_NEAR) { placeStreak(m, zFar); m.position.z = zFar; }
+    }
+  }
+
+  // The carrot drops a leaf onto its own lane: follow its trail to collect it.
+  function dropLeaf(lane, z) {
+    place(acquire('leaf'), lane, z / K + PLAYER_D);
   }
 
   // A lane is blocked for the carrot when an obstacle is about to pass it.
@@ -983,13 +1103,65 @@ gl_Position = projectionMatrix * mvPosition;`;
       }
       chase.hopAt -= dt;
       let want = chase.lane;
-      if (p > 0.82 && !carrotBlocked(race.lane, z)) want = race.lane;   // last stretch: let itself be caught
-      else if (carrotBlocked(chase.lane, z) || chase.hopAt <= 0) {
-        const free = [0, 1, 2].filter(l => l !== chase.lane && Math.abs(l - chase.lane) === 1 && !carrotBlocked(l, z));
-        if (free.length) want = free[(Math.random() * free.length) | 0];
+      const freeNext = () => [0, 1, 2].filter(l =>
+        l !== chase.lane && Math.abs(l - chase.lane) === 1 && !carrotBlocked(l, z));
+      const pick = ls => ls[(Math.random() * ls.length) | 0];
+      if (p > 0.82 && !carrotBlocked(race.lane, z)) {                   // last stretch: let itself be caught
+        want = race.lane;
+        chase.warnT = 0;
+      } else if (carrotBlocked(chase.lane, z)) {                         // dodge at once, no time to peek
+        const free = freeNext();
+        if (free.length) want = pick(free);
+        chase.warnT = 0;
         chase.hopAt = 1.6 + Math.random() * 2.2;
+      } else if (chase.warnT > 0) {                                      // peeking back, then hop
+        chase.warnT -= dt;
+        if (chase.warnT <= 0) {
+          chase.warnT = 0;
+          const free = freeNext();
+          if (free.length) want = free.includes(chase.warnLane) ? chase.warnLane : pick(free);
+          chase.hopAt = 1.6 + Math.random() * 2.2;
+        }
+      } else if (chase.hopAt <= 0 && chase.tripT <= 0) {
+        const free = freeNext();
+        if (free.length) { chase.warnLane = pick(free); chase.warnT = WARN_S; }
+        else chase.hopAt = 1.6 + Math.random() * 2.2;
       }
       if (want !== chase.lane) { chase.lane = want; chase.hopK = 0; }
+
+      // trips now and then ("ojej!"): a chance to catch up
+      // the whole trip (even at full boost) must end well before the last stretch
+      const tripEndP = p + TRIP_S * 1.55 / FINISH_T;
+      if (chase.tripsLeft > 0 && p >= chase.tripAt && tripEndP < 0.78 && chase.tripT <= 0
+          && chase.warnT <= 0 && chase.hopK < 0) {
+        chase.tripsLeft--;
+        chase.tripAt = p + 0.22 + Math.random() * 0.12;
+        chase.tripT = 0.001;
+        chase.side = Math.random() < 0.5 ? -1 : 1;
+        pop('ojej', 'talk', { x: carrot.position.x, y: CARROT_H + 0.3, z: carrot.position.z });
+        snd.oops();
+      }
+
+      // leaves drop off its top onto the trail
+      chase.leafAt -= dt;
+      if (chase.leafAt <= 0) {
+        chase.leafAt = 1.3 + Math.random() * 1.1;
+        if (p < 0.9 && chase.hopK < 0 && chase.tripT <= 0 && !carrotBlocked(chase.lane, z)
+            && !items.some(it => it.active && it.lane === chase.lane && Math.abs(it.obj.position.z - z) < 2.5)) {
+          dropLeaf(chase.lane, z + 0.9);
+        }
+      }
+    } else chase.warnT = 0;
+    let trip = 0;
+    if (chase.tripT > 0) {
+      chase.tripT += dt;
+      if (chase.tripT >= TRIP_S) chase.tripT = 0;
+      else {
+        trip = Math.sin(chase.tripT / TRIP_S * Math.PI);
+        // it stumbles: the gap shrinks for a moment, but never past TRIP_NEAREST.
+        // Kept during the catch too, so the carrot does not jump when caught mid-trip.
+        z += Math.max(0, Math.min(TRIP_GAP * trip, TRIP_NEAREST - z));
+      }
     }
     let tx = laneCenterX(chase.lane);
     if (chase.laughT > 0) {                        // caught: beside the wheel, a bit forward
@@ -1010,9 +1182,17 @@ gl_Position = projectionMatrix * mvPosition;`;
       frame = RUN_FRAMES + (((chase.laughT * 8) | 0) % 2);
       carrot.rotation.z = Math.sin(chase.laughT * 22) * 0.12;
       y += Math.abs(Math.sin(chase.laughT * 11)) * 0.18;
+    } else if (chase.warnT > 0) {                  // peek back and lean toward the lane it will hop to
+      frame = LOOK_FRAME;
+      const dir = Math.sign(chase.warnLane - chase.lane);
+      const k = 1 - chase.warnT / WARN_S;
+      carrot.rotation.z = -dir * 0.32 * Math.min(1, k * 3);
+      y += Math.abs(Math.sin(k * Math.PI * 2)) * 0.22;
+      chase.x += (laneCenterX(chase.lane) + dir * 0.35 - chase.x) * Math.min(1, dt * 6);
     } else {
-      frame = ((race.runT * 13) | 0) % RUN_FRAMES;
-      carrot.rotation.z = 0;
+      frame = ((race.runT * (trip ? 26 : 13)) | 0) % RUN_FRAMES;   // legs flail while tripping
+      carrot.rotation.z = trip ? chase.side * 0.85 * trip : 0;
+      y -= trip * 0.35;
     }
     carrotTex.offset.x = frame / CARROT_FRAMES;
     carrot.position.set(chase.x, y, z);
@@ -1020,6 +1200,7 @@ gl_Position = projectionMatrix * mvPosition;`;
 
   function tick(dt) {
     const racing = gameState === 'race' && !race.finished;
+    if (racing) updateTurbo(dt);
     const e = racing ? eff() : 1;
     const v = SCROLL * e;                                // normalized depth/s
     const vw = racing ? v * K : 0;                       // world units/s
@@ -1060,6 +1241,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     // the finish gate rolls in like an item and reaches the player at FINISH_T
     gate.position.z = -Math.max(0, FINISH_T - race.t) * GATE_SPEED;
     updateCarrot(dt, racing);
+    updateStreaks(dt, vw);
 
     updateFx(dt);
     updateParticles(dt);
@@ -1107,7 +1289,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     // the stumble slowdown reads in the camera too: FOV narrows (and widens
     // on a boost); wheel spin and road scroll already scale with eff()
     const fovT = baseFov * (racing && race.nowMs < race.stumbleUntil ? 0.85
-      : racing && race.nowMs < race.boostUntil ? 1.06 : 1);
+      : racing && (race.nowMs < race.boostUntil || race.turbo) ? 1.06 : 1);
     camera.fov += (fovT - camera.fov) * Math.min(1, dt * 7);
     camera.updateProjectionMatrix();
 
@@ -1148,10 +1330,16 @@ gl_Position = projectionMatrix * mvPosition;`;
     playerZ: () => player.position.z,
     finished: () => race.finished,
     raceTime: () => race.t,
+    clock: () => race.nowMs,
+    boosting: () => race.nowMs < race.boostUntil,
     knocked: () => flying.map(i => i.obj),
     carrot: () => ({
       x: carrot.position.x, z: carrot.position.z, lane: chase.lane,
       visible: carrot.visible, laughing: chase.laughT > 0,
+      warn: chase.warnT > 0, tripping: chase.tripT > 0,
     }),
+    turbo: () => race.turbo,
+    stumbling: () => race.nowMs < race.stumbleUntil,
+    announces: () => announceCount,
   };
 }

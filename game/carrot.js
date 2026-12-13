@@ -1,10 +1,12 @@
 /* Chomiczki — Sprinterka, the carrot the hamster chases.
    The sprite sheet is drawn at runtime from SVG, in the same thick brown
    outline style as the hamster sprites. Frames 0..5: running away (seen from
-   behind). Frames 6..7: turned around, laughing while being tickled. */
+   behind). Frames 6..7: turned around, laughing while being tickled.
+   Frame 8: peeking back over its shoulder — the warning before a lane hop. */
 
-export const CARROT_FRAMES = 8;
+export const CARROT_FRAMES = 9;
 export const RUN_FRAMES = 6;
+export const LOOK_FRAME = 8;
 const FW = 256, FH = 320;
 
 const INK = '#4a3426';
@@ -32,7 +34,7 @@ function arm(side, a, up) {
     <circle ${ol} cx="${hx + side * 2}" cy="${hy + (up ? -4 : 4)}" r="9" fill="#fff"/></g>`;
 }
 
-function frameSvg({ legA = 0, armA = 0, bob = 0, leaf = 0, laugh = false, wiggle = 0 }) {
+function frameSvg({ legA = 0, armA = 0, bob = 0, leaf = 0, laugh = false, wiggle = 0, peek = false }) {
   const leaves = `<g transform="rotate(${leaf} 100 66)">
     <path ${ol} fill="#5cbf5a" d="M100 66 C84 50 72 30 76 10 C90 22 98 44 100 66Z"/>
     <path ${ol} fill="#3f9a45" d="M100 66 C112 46 128 34 146 34 C136 50 118 62 100 66Z"/>
@@ -47,9 +49,16 @@ function frameSvg({ legA = 0, armA = 0, bob = 0, leaf = 0, laugh = false, wiggle
     <path fill="#ff8fa0" d="M90 128 C94 136 106 136 110 128 C104 126 96 126 90 128Z"/>
     <ellipse cx="70" cy="114" rx="8" ry="5" fill="#ff8fa0" opacity=".75"/>
     <ellipse cx="130" cy="114" rx="8" ry="5" fill="#ff8fa0" opacity=".75"/>`;
+  // one cheeky eye and a grin showing round the right side of the back
+  const peekFace = peek ? `
+    <ellipse ${ol} cx="124" cy="92" rx="11" ry="12" fill="#fff"/>
+    <circle cx="129" cy="93" r="5" fill="${INK}"/>
+    <circle cx="131" cy="90" r="1.8" fill="#fff"/>
+    <path fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round" d="M114 116 Q126 126 136 112"/>
+    <ellipse cx="134" cy="106" rx="6" ry="4" fill="#ff8fa0" opacity=".75"/>` : '';
   const inner = laugh
     ? `${leg(88, legA)}${leg(112, -legA)}${leaves}${body}${shine}${ridges}${face}${arm(-1, armA, true)}${arm(1, -armA, true)}`
-    : `${leg(112, -legA)}${leg(88, legA)}${arm(1, -armA, false)}${leaves}${body}${shine}${ridges}${back}${arm(-1, armA, false)}`;
+    : `${leg(112, -legA)}${leg(88, legA)}${arm(1, -armA, false)}${leaves}${body}${shine}${ridges}${back}${peekFace}${arm(-1, armA, false)}`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${FW}" height="${FH}" viewBox="0 -10 200 250">
     <g transform="translate(0 ${bob}) rotate(${wiggle} 100 200)">${inner}</g></svg>`;
 }
@@ -64,6 +73,7 @@ for (let i = 0; i < RUN_FRAMES; i++) {
 }
 frames.push(frameSvg({ laugh: true, legA: 10, armA: 12, wiggle: -6, leaf: -8 }));
 frames.push(frameSvg({ laugh: true, legA: -10, armA: -12, wiggle: 6, leaf: 8, bob: -5 }));
+frames.push(frameSvg({ peek: true, legA: 14, armA: -20, wiggle: 9, leaf: 10 }));
 
 /* Returns a canvas that fills in asynchronously; `onReady` fires once every
    frame is painted so the caller can flag the texture for re-upload. */

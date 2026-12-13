@@ -11,6 +11,8 @@ const catalogs = {
     bravo: 'BRAWO!',
     again: 'JESZCZE RAZ',
     oj: 'oj!',
+    ojej: 'ojej!',
+    turbo: 'TURBO!',
     plus: '+',
     star_pop: '★',
     seed_count: '× {n}',
